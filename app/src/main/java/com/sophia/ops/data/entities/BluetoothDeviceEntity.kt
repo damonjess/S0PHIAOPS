@@ -1,9 +1,10 @@
 package com.sophia.ops.data.entities
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "bluetooth_devices")
+@Entity(tableName = "bluetooth_devices", indices = [Index(value = ["address"], unique = true)])
 data class BluetoothDeviceEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Int = 0,

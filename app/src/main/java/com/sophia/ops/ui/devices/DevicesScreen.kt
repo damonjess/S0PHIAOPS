@@ -67,7 +67,9 @@ fun DevicesScreen(
     DevicesContent(
         devices = devices,
         isScanning = dashboardVm.isScanning,
-        onScanClick = { dashboardVm.scan() },
+        onScanClick = {
+            if (dashboardVm.isScanning) dashboardVm.stopCurrentScan() else dashboardVm.scan()
+        },
         onClearDevicesClick = { vm.clearDevices() },
         onDeviceClick = onDeviceClick
     )
@@ -189,7 +191,7 @@ fun DevicesContent(
                         else MaterialTheme.colorScheme.primary,
                     ),
                 ) {
-                    Text(if (isScanning) "Scanning…" else "Scan")
+                    Text(if (isScanning) "Stop scan" else "Scan")
                 }
                 OutlinedButton(
                     onClick = { showClearDialog = true },
@@ -306,8 +308,10 @@ fun DeviceItem(
         else -> SophiaThemeColors.statusGreen
     }
     val context = LocalContext.current
-    val cleanVendorName = remember(device.address) {
-        OuiLookup.getVendor(context, device.address)
+    // The view model already resolved the vendor; only fall back to the OUI
+    // table for older records that were stored without one.
+    val cleanVendorName = remember(device.address, device.vendor) {
+        device.vendor ?: OuiLookup.getVendor(context, device.address)
     }
 
     InfoCard(

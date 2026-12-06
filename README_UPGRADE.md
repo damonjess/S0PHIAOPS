@@ -113,3 +113,22 @@ The Local Device Profiles and Change Comparison build was assembled with:
 ```
 
 The build completed successfully. Existing non-blocking Android deprecation warnings remain unchanged.
+
+## Hardening pass
+
+A follow-up review corrected several accuracy and reliability issues:
+
+- Wi-Fi security classification now understands WPA3 (SAE) and Enhanced Open (OWE); those networks are no longer scored as open.
+- The Devices list reads risk from the same shared mapping as the atlas, so it no longer reports every device as risk 0.
+- Bluetooth observations are unique by address (database v14 with a dedupe migration) and writes are serialised, removing duplicate rows.
+- The 24-hour purge keeps favourites, labelled devices, notes, and trusted/watchlisted addresses.
+- Recent Wi-Fi observations are restored after a restart, and continuous scanning belongs to the app session instead of a single tab.
+- Background collection now yields to manual scans and applies the same risk-tuning settings as foreground scans.
+- Scan buttons stop a running scan instead of re-requesting one.
+- PDF/CSV export runs off the main thread and paginates the full scan history.
+- The AI model loads on demand rather than at startup; a freshly downloaded model can be activated without restarting the app, and the offline fallback is labelled as such.
+- The Daily Local Brief is now rendered on the Dashboard, and Statistics no longer shows the same scan count twice.
+- System broadcast receivers are no longer exported.
+- Permission handling offers a rationale and a direct route to app settings after a permanent denial.
+
+The database version is now 14.

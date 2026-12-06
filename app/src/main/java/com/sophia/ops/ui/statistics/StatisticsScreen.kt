@@ -55,7 +55,7 @@ fun StatisticsScreen(
     val totalScans by vm.totalScans.collectAsState()
     val wifiNetworks by vm.wifiNetworks.collectAsState()
     val bluetoothDevices by vm.bluetoothDevices.collectAsState()
-    val historyEntries by vm.historyEntries.collectAsState()
+    val incidents by vm.incidents.collectAsState()
     val lastScanTime by vm.lastScanTime.collectAsState()
     val lastScanDate by vm.lastScanDate.collectAsState()
     val databaseSize by vm.databaseSize.collectAsState()
@@ -64,7 +64,7 @@ fun StatisticsScreen(
         totalScans = totalScans,
         wifiNetworks = wifiNetworks,
         bluetoothDevices = bluetoothDevices,
-        historyEntries = historyEntries,
+        incidents = incidents,
         lastScanTime = lastScanTime,
         lastScanDate = lastScanDate,
         databaseSize = databaseSize,
@@ -78,7 +78,7 @@ fun StatisticsContent(
     totalScans: Int = 0,
     wifiNetworks: Int = 0,
     bluetoothDevices: Int = 0,
-    historyEntries: Int = 0,
+    incidents: Int = 0,
     lastScanTime: String = "Never",
     lastScanDate: String = "",
     databaseSize: String = "0.0 MB",
@@ -129,8 +129,8 @@ fun StatisticsContent(
                     tint = MaterialTheme.colorScheme.secondary,
                 )
                 StatisticCard(
-                    title = "History",
-                    value = historyEntries,
+                    title = "Incidents",
+                    value = incidents,
                     icon = Icons.Default.History,
                     modifier = Modifier.weight(1f),
                 )
@@ -181,7 +181,8 @@ fun StatisticsContent(
 
             SectionLabel(text = "Database")
             InfoCard {
-                DetailRow("History entries", historyEntries.toString())
+                DetailRow("Scan sessions", totalScans.toString())
+                DetailRow("Incidents", incidents.toString())
                 DetailRow("Bluetooth devices", bluetoothDevices.toString())
                 DetailRow("Wi-Fi networks", wifiNetworks.toString())
                 DetailRow("Database size", databaseSize)

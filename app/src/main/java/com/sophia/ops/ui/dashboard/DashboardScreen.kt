@@ -27,7 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -49,12 +49,9 @@ fun DashboardScreen(
     vm: DashboardViewModel,
     onNavigateToAtlas: () -> Unit = {},
 ) {
-    DisposableEffect(vm) {
-        vm.startAutoRefresh()
-        onDispose {
-            vm.stopAutoRefresh()
-        }
-    }
+    // The scan loop is owned by AppNavigation so it survives tab changes; this
+    // screen only refreshes the local brief when it becomes visible.
+    LaunchedEffect(vm) { vm.refreshDailyBrief() }
 
     val historyCount by vm.historyCount.collectAsState()
     val scansToday by vm.scansToday.collectAsState()
@@ -111,7 +108,7 @@ fun DashboardScreen(
             }
             Spacer(modifier = Modifier.height(14.dp))
             Button(
-                onClick = { vm.scan() },
+                onClick = { if (vm.isScanning) vm.stopCurrentScan() else vm.scan() },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp),
@@ -121,10 +118,48 @@ fun DashboardScreen(
                 ),
             ) {
                 Text(
-                    text = if (vm.isScanning) "Scanning…" else "Scan now",
+                    text = if (vm.isScanning) "Stop scan" else "Scan now",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(SophiaUi.SectionGap))
+
+        // Daily local brief
+        SectionLabel(
+            text = "Daily local brief",
+            modifier = Modifier
+                .padding(start = SophiaUi.ScreenPadding)
+                .padding(bottom = 8.dp),
+        )
+        InfoCard(modifier = Modifier.padding(horizontal = SophiaUi.ScreenPadding)) {
+            Text(
+                text = vm.dailyBrief.headline,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = vm.dailyBrief.summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatusChip(
+                    text = "${vm.dailyBrief.incidentCount} today",
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                StatusChip(
+                    text = "${vm.dailyBrief.openCount} open",
+                    color = if (vm.dailyBrief.openCount > 0) SophiaThemeColors.statusYellow
+                    else SophiaThemeColors.statusGreen,
+                )
+                vm.dailyBrief.highestSeverity?.let { severity ->
+                    StatusChip(text = severity.name, color = threatColorFor(severity.name))
+                }
             }
         }
 

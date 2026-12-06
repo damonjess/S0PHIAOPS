@@ -141,7 +141,9 @@ class BluetoothScanner(
                 appContext,
                 receiver,
                 filter,
-                ContextCompat.RECEIVER_EXPORTED,
+                // System broadcast: not exported, so a third-party app cannot
+                // spoof a discovery event.
+                ContextCompat.RECEIVER_NOT_EXPORTED,
             )
         } catch (error: Exception) {
             val message = "Bluetooth receiver could not be registered: ${error.localizedMessage ?: "unknown error"}"

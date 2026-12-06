@@ -4,10 +4,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sophia.ops.data.db.SophiaDatabase
-import com.sophia.ops.data.OuiLookup
-import com.sophia.ops.utils.DeviceDisplayName
-import com.sophia.ops.model.DeviceType
 import com.sophia.ops.model.NetworkDevice
+import com.sophia.ops.model.toNetworkDevice
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -24,40 +22,12 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
         bluetoothDao.getAll(),
         wifiDao.getAll()
     ) { bluetoothDevices, wifiNetworks ->
-        val btList = bluetoothDevices.filter { !it.ignored }.map { entity ->
-            val vendor = OuiLookup.getVendor(getApplication(), entity.address)
-            val rawName = entity.nickname ?: entity.name
-            val displayName = DeviceDisplayName.forBluetooth(rawName, vendor)
-
-            NetworkDevice(
-                id = entity.address,
-                name = displayName,
-                address = entity.address,
-                vendor = vendor,
-                type = DeviceType.BLUETOOTH,
-                signal = entity.rssi,
-                favourite = entity.favourite,
-                lastSeen = entity.lastSeen
+        val context = getApplication<Application>()
+        (
+            bluetoothDevices.filterNot { it.ignored }.map { it.toNetworkDevice(context) } +
+                wifiNetworks.map { it.toNetworkDevice(context) }
             )
-        }
-
-        val wifiList = wifiNetworks.map { network ->
-            val vendor = OuiLookup.getVendor(getApplication(), network.bssid)
-            val displayName = DeviceDisplayName.forWifi(network.ssid, vendor)
-
-            NetworkDevice(
-                id = network.bssid,
-                name = displayName,
-                address = network.bssid,
-                vendor = vendor,
-                type = DeviceType.WIFI,
-                signal = network.signal,
-                favourite = false,
-                lastSeen = network.timestamp
-            )
-        }
-
-        (btList + wifiList).sortedByDescending { it.lastSeen }
+            .sortedByDescending { it.lastSeen }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -72,7 +42,7 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleFavourite(device: NetworkDevice) {
-        if (device.type == DeviceType.BLUETOOTH) {
+        if (device.type == com.sophia.ops.model.DeviceType.BLUETOOTH) {
             viewModelScope.launch {
                 bluetoothDao.updateFavourite(device.address, !device.favourite)
             }
@@ -80,7 +50,7 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updateNickname(device: NetworkDevice, nickname: String?) {
-        if (device.type == DeviceType.BLUETOOTH) {
+        if (device.type == com.sophia.ops.model.DeviceType.BLUETOOTH) {
             viewModelScope.launch {
                 bluetoothDao.updateNickname(device.address, nickname)
             }
@@ -88,7 +58,7 @@ class DevicesViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleIgnored(device: NetworkDevice) {
-        if (device.type == DeviceType.BLUETOOTH) {
+        if (device.type == com.sophia.ops.model.DeviceType.BLUETOOTH) {
             viewModelScope.launch {
                 val current = bluetoothDao.getDeviceByAddress(device.address)
                 val newIgnored = current?.ignored != true

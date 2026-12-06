@@ -1,26 +1,43 @@
 # S0PHIA OPS
 
-An Android network security scanning application built with Kotlin, Jetpack Compose, and on-device AI.
+An Android network security scanning application built with Kotlin, Jetpack Compose, and on-device analysis. Everything it observes stays on the phone: there is no account, no backend, and no telemetry.
 
 ## Features
 
-- **Wi-Fi Network Scanning**: Detect nearby Wi-Fi networks, assess security protocols, and calculate risk scores
-- **Bluetooth Device Discovery**: Scan for Bluetooth devices, track signal history, and identify recurring devices
-- **Radar Visualization**: Real-time radar-style display of detected networks and devices
-- **On-Device AI**: Local LLM (Gemma 2B) for threat assessment chat — no cloud calls
-- **Risk Scoring**: Rule-based risk engine for Wi-Fi and Bluetooth devices
-- **Scan History**: Persistent Room database of all scan sessions
-- **Local Alerts**: In-device notifications for high-severity threats
-- **Device Management**: Mark devices as trusted, watchlisted, or ignored
+### Scanning
+- **Wi-Fi discovery** with security classification that understands WPA3 (SAE) and Enhanced Open (OWE), not just the literal WPA/WEP markers.
+- **Bluetooth LE and classic discovery** in parallel, with bounded timeouts and explicit failure messages instead of a silent empty scan.
+- **Manual or continuous scanning** with a working Stop control, cooldown messaging, and handling for Android's scan-rate throttling.
+- **Optional background collection** through a foreground service. It yields to a manual scan and applies the same risk-tuning settings.
 
-## Tech Stack
+### Investigation
+- **Signal Atlas**: an interactive map of nearby Wi-Fi networks and Bluetooth devices with zoom, pan, bearing, range and selectable targets.
+- **Device list** with search, filters and sorting. Risk chips come from the same mapping as the atlas.
+- **Device details**: signal trend, review states (Trust / Watch / Clear), local labels and notes, and a read-only BLE GATT explorer that never pairs, writes or subscribes.
+- **Local profiles**: save an explicit baseline per device and compare later observations (name, services, standard values, signal, risk). Missing data is never reported as a change.
+- **History**: scan sessions plus a timeline of local analyst incidents with acknowledge/resolve, and PDF/CSV export through the Android share sheet.
 
-- **Language**: Kotlin
-- **UI**: Jetpack Compose with Material3
-- **Database**: Room (SQLite)
-- **AI**: MediaPipe Tasks GenAI (Gemma 2B IT, int4 quantized)
-- **Min SDK**: 29 (Android 10)
-- **Target SDK**: 36
+### Risk and alerts
+- Transparent, tunable scoring: score-sensitivity adjustment, nearby-signal threshold, trusted-device exclusion, watchlist alerts.
+- In-device notifications only after a qualifying live scan, with a configurable cooldown.
+- A **Daily Local Brief** on the Dashboard summarising today's incidents, open items and highest severity.
+
+### AI
+- **On-device chat** with Gemma 2B IT (int4, MediaPipe Tasks GenAI). The model is optional, downloaded over HTTPS, and verified against a SHA-256 checksum.
+- **Deterministic assessments** power the structured Local Assessment and target analysis. They are rule-based, never model output, so they cannot invent a device or address.
+- Without a model the app runs an explicitly labelled offline assistant; it never pretends a model is loaded.
+
+## Privacy
+
+- No network access except the optional model download (`INTERNET` is declared only for that).
+- Scan observations, notes, profiles and incidents are stored locally and excluded from Android cloud backup and device transfer (see `backup_rules.xml` and `data_extraction_rules.xml`).
+- Reports leave the device only when you open the share sheet yourself.
+
+## Requirements
+
+- Android 10 (API 29) or newer; `targetSdk` 36, `compileSdk` 37.
+- JDK 21 and the matching Android SDK platform to build.
+- Roughly 1 GB of free RAM if you want to run the on-device model.
 
 ## Building
 
@@ -28,41 +45,83 @@ An Android network security scanning application built with Kotlin, Jetpack Comp
 # Debug build
 ./gradlew assembleDebug
 
-# Release build (with R8 minification)
+# Release build (R8 minification and resource shrinking)
 ./gradlew assembleRelease
 
-# Run unit tests
+# Unit tests
 ./gradlew test
+
+# Android lint (reports are written to app/build/reports)
+./gradlew lint
 ```
 
-## Downloading the AI Model
+The build uses the Gradle wrapper (9.4.1) with AGP 9.2.1. Open the project in Android Studio, or provide an Android SDK via `ANDROID_HOME`/`local.properties`.
 
-The app requires a MediaPipe Gemma 2B model file (`model.task`). Use the included script:
+## The AI model
+
+The model is optional and large. The supported path is in-app: open **Signal Atlas**, then use **Download** in the AI panel. The download is streamed to a temporary file, rejected if unexpectedly small, and only replaces the working model after the SHA-256 check passes.
+
+For a **debug build** on a connected device you can also download it on the host and copy it into the app's private files:
 
 ```bash
-./download_gemma3.sh
-# Then push to device:
-adb push model.task /data/data/com.sophia.ops/files/model.task
+./download_gemma3.sh          # fetches the Gemma 2B IT (int4) .task file
+adb push model.task /data/local/tmp/model.task
+adb shell run-as com.sophia.ops cp /data/local/tmp/model.task files/model.task
 ```
 
-Or download directly from the app's Settings screen.
+The script name is historical; the URL it downloads is the same one the app uses. A file placed manually is not checksum-verified, and release builds should use the in-app downloader.
 
-## Project Structure
+## Permissions
+
+| Permission | Why it is needed |
+|---|---|
+| `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` | Wi-Fi scan results still require a location permission on every supported Android version, and Wi-Fi scanning requires Location to be enabled. |
+| `NEARBY_WIFI_DEVICES` | Wi-Fi scanning on Android 13+, declared with `neverForLocation`. |
+| `BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` | Bluetooth discovery and reading device names on Android 12+. |
+| `BLUETOOTH` / `BLUETOOTH_ADMIN` | Legacy Bluetooth discovery below Android 12. |
+| `ACCESS_WIFI_STATE` / `CHANGE_WIFI_STATE` / `ACCESS_NETWORK_STATE` | Inspecting Wi-Fi state and requesting scans. |
+| `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_CONNECTED_DEVICE` | Optional background scanning. |
+| `POST_NOTIFICATIONS` | In-device alerts and the background-scan notification. |
+| `INTERNET` | Downloading the optional AI model. |
+
+If permissions are declined permanently, the app shows a rationale with a direct link to its system settings page instead of scanning silently and showing nothing.
+
+## Data and retention
+
+- Room database `sophia-db`, schema version 14, exported to `app/schemas` at build time (keep those files in version control so migrations stay verifiable).
+- Bluetooth traces older than 24 hours are pruned, except favourites, named or annotated devices, ignored devices, and trusted/watchlisted addresses.
+- Scan sessions are retained for 90 days.
+- The 20 most recent analyst incidents are kept in app-private preferences.
+- **Clear stored history** removes saved observations, scan sessions, incidents and review labels; display preferences are retained.
+
+## Project structure
 
 ```
 app/src/main/java/com/sophia/ops/
-├── ai/            # AI agent and assessment models
-├── alerts/        # Local notification system
-├── bluetooth/     # Bluetooth scanning and risk engine
-├── data/          # Room database, DAOs, entities, OUI lookup
-├── model/         # NetworkDevice and DeviceType models
-├── navigation/    # Compose Navigation graph
-├── services/      # Foreground services
-├── ui/            # Compose screens (dashboard, radar, devices, etc.)
-├── utils/         # Shared utilities (DeviceDisplayName, etc.)
-├── viewmodel/     # ViewModels (Dashboard, Devices)
-└── wifi/          # Wi-Fi scanning and risk engine
+├── ai/            # Chat prompting, assessment models, on-device agent
+├── alerts/        # Local notification channel and incident alerts
+├── bluetooth/     # BLE/classic scanning, risk engine, read-only GATT explorer
+├── data/          # Room database, DAOs, entities, stores, OUI lookup
+├── model/         # NetworkDevice and the shared entity → UI mapping
+├── navigation/    # Compose navigation graph
+├── services/      # Optional background scan foreground service
+├── ui/            # Compose screens (dashboard, atlas, devices, history, ...)
+├── utils/         # Display-name resolution
+├── viewmodel/     # ViewModels
+└── wifi/          # Wi-Fi scanning, security classification, risk engine
 ```
+
+## Testing
+
+`./gradlew test` covers the deterministic parts of the app: Wi-Fi security classification and scoring, display-name resolution, OUI lookup, signal history, Bluetooth persistence, chat prompt assembly and the model checksum helper.
+
+## Known limitations
+
+- Risk scores are heuristics derived from radio metadata. They cannot establish ownership, identity or intent.
+- Unnamed BLE peripherals score higher by design, which can be noisy in crowded spaces.
+- Android throttles foreground Wi-Fi scans; the UI reports when a scan was limited rather than hiding it.
+- UI copy is English-only and not yet externalised to `strings.xml`.
+- Without the optional model, chat answers are a small deterministic assistant, not a language model.
 
 ## License
 

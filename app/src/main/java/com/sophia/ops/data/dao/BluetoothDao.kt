@@ -51,9 +51,22 @@ interface BluetoothDao {
     fun getCount(): Flow<Int>
 
     /**
-     * Drops unverified, low-risk peripheral traces that are older than 24 hours.
-     * thresholdTime should be (System.currentTimeMillis() - 86400000)
+     * Drops transient traces older than [thresholdTime] while keeping anything
+     * the operator has invested in: favourites, labelled devices, notes, ignored
+     * devices and every address passed in [keepAddresses] (trust/watch labels).
+     *
+     * SQLite rejects an empty IN list, so callers must pass at least one value.
      */
-    @Query("DELETE FROM bluetooth_devices WHERE lastSeen < :thresholdTime AND ignored = 0")
-    suspend fun pruneTransientOldSignals(thresholdTime: Long)
+    @Query(
+        """
+        DELETE FROM bluetooth_devices
+        WHERE lastSeen < :thresholdTime
+          AND ignored = 0
+          AND favourite = 0
+          AND nickname IS NULL
+          AND notes IS NULL
+          AND address NOT IN (:keepAddresses)
+        """
+    )
+    suspend fun pruneTransientOldSignals(thresholdTime: Long, keepAddresses: List<String>)
 }

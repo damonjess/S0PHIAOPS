@@ -102,7 +102,9 @@ class WifiScanner(
                 appContext,
                 receiver,
                 IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION),
-                ContextCompat.RECEIVER_EXPORTED,
+                // System broadcast: not exported, so a third-party app cannot
+                // spoof a scan-results event.
+                ContextCompat.RECEIVER_NOT_EXPORTED,
             )
         } catch (error: Exception) {
             Log.e(tag, "Failed to register Wi-Fi receiver", error)

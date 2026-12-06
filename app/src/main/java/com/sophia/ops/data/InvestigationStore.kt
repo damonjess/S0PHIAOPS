@@ -56,7 +56,22 @@ class InvestigationStore(context: Context) {
         Context.MODE_PRIVATE,
     )
 
+    /**
+     * Parsed labels are cached because [loadDispositions] is consulted per
+     * device while a scan is scored; re-decoding the whole Base64 map for every
+     * lookup is pure overhead.
+     */
+    @Volatile
+    private var cachedDispositions: Map<String, DeviceDisposition>? = null
+
     fun loadDispositions(): Map<String, DeviceDisposition> {
+        cachedDispositions?.let { return it }
+        val parsed = parseDispositions()
+        cachedDispositions = parsed
+        return parsed
+    }
+
+    private fun parseDispositions(): Map<String, DeviceDisposition> {
         val raw = preferences.getString(DISPOSITIONS_KEY, "").orEmpty()
         if (raw.isBlank()) return emptyMap()
         return raw.split(',').mapNotNull { entry ->
@@ -71,7 +86,9 @@ class InvestigationStore(context: Context) {
     fun saveDisposition(address: String, disposition: DeviceDisposition) {
         val values = loadDispositions().toMutableMap()
         if (disposition == DeviceDisposition.UNREVIEWED) values.remove(address) else values[address] = disposition
-        val serialized = values.entries
+        val snapshot = values.toMap()
+        cachedDispositions = snapshot
+        val serialized = snapshot.entries
             .sortedBy { it.key }
             .joinToString(",") { "${encode(it.key)}:${it.value.name}" }
         preferences.edit().putString(DISPOSITIONS_KEY, serialized).apply()
@@ -149,6 +166,7 @@ class InvestigationStore(context: Context) {
     }
 
     fun clearAll() {
+        cachedDispositions = emptyMap()
         preferences.edit().remove(INCIDENTS_KEY).remove(DISPOSITIONS_KEY).apply()
     }
 

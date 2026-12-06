@@ -20,7 +20,7 @@ import com.sophia.ops.data.entities.ScanSession
         BluetoothDeviceEntity::class,
         ScanSession::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -61,6 +61,32 @@ abstract class SophiaDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Migration v13 → v14: gives Bluetooth observations the same uniqueness
+         * guarantee Wi-Fi already has. Two adverts for one address could race
+         * and insert duplicate rows; existing duplicates are collapsed onto the
+         * most recent row before the unique index is created.
+         */
+        private val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    DELETE FROM bluetooth_devices
+                    WHERE id NOT IN (
+                        SELECT id FROM bluetooth_devices b1
+                        WHERE b1.id = (
+                            SELECT MAX(b2.id) FROM bluetooth_devices b2
+                            WHERE b2.address = b1.address
+                        )
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_bluetooth_devices_address ON bluetooth_devices(address)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): SophiaDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -68,7 +94,7 @@ abstract class SophiaDatabase : RoomDatabase() {
                     SophiaDatabase::class.java,
                     "sophia-db"
                 )
-                .addMigrations(MIGRATION_12_13)
+                .addMigrations(MIGRATION_12_13, MIGRATION_13_14)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
                 INSTANCE = instance

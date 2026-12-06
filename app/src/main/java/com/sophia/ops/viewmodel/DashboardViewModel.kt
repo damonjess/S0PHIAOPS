@@ -1,10 +1,13 @@
 package com.sophia.ops.viewmodel
 
+import android.Manifest
 import android.app.Application
 import android.app.ActivityManager
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -26,10 +29,11 @@ import com.sophia.ops.data.db.SophiaDatabase
 import com.sophia.ops.bluetooth.BluetoothScanner
 import com.sophia.ops.bluetooth.BluetoothRiskEngine
 import com.sophia.ops.wifi.RiskEngine
-import com.sophia.ops.utils.DeviceDisplayName
+import com.sophia.ops.services.ScanForegroundService
 import com.sophia.ops.wifi.WifiScanner
+import com.sophia.ops.wifi.WifiSecurity
 import com.sophia.ops.model.NetworkDevice
-import com.sophia.ops.model.DeviceType
+import com.sophia.ops.model.toNetworkDevice
 import com.sophia.ops.ai.SecureActionAgent
 import com.sophia.ops.ai.ChatTurn
 import com.sophia.ops.ai.DeviceSummary
@@ -48,9 +52,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -141,15 +149,6 @@ class DashboardViewModel(
         private set
     private var lastAlertTimestamp = radarPreferences.getLong("last_local_alert_timestamp", 0L)
     
-    init {
-        pruneData()
-        observePersistedBluetoothSignals()
-        preloadOuiDatabase()
-        startAiRequestObserver()
-        checkModelExists()
-        activateOnDeviceAI()
-    }
-
     private fun checkModelExists() {
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
@@ -182,9 +181,41 @@ class DashboardViewModel(
 
     private fun pruneData() {
         viewModelScope.launch(Dispatchers.IO) {
-            val twentyFourHoursAgo = System.currentTimeMillis() - 86400000L
-            bluetoothDao.pruneTransientOldSignals(twentyFourHoursAgo)
-            Log.i(tag, "Automated Cleanup: Dropped unverified/low-risk signals older than 24 hours.")
+            val now = System.currentTimeMillis()
+            // Keep anything the operator has labelled or starred, not just
+            // ignored rows; otherwise a trusted device would lose its history
+            // (and any notes) every day.
+            val keepAddresses = investigationStore.loadDispositions()
+                .filterValues { it != DeviceDisposition.UNREVIEWED }
+                .keys
+                .ifEmpty { setOf("") }
+                .toList()
+            bluetoothDao.pruneTransientOldSignals(
+                thresholdTime = now - 86_400_000L,
+                keepAddresses = keepAddresses,
+            )
+            scanDao.pruneSessionsBefore(now - SCAN_SESSION_RETENTION_MS)
+            Log.i(tag, "Automated cleanup: dropped transient signals older than 24 hours.")
+        }
+    }
+
+    /**
+     * The Wi-Fi table survives restarts, but only recent observations are shown
+     * again: older rows would describe a place the device has already left.
+     */
+    private fun observePersistedWifiNetworks() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = runCatching { wifiDao.getAll().first() }.getOrNull().orEmpty()
+            val cutoff = System.currentTimeMillis() - RECENT_WIFI_WINDOW_MS
+            val recent = saved.filter { it.timestamp >= cutoff }
+            if (recent.isEmpty()) return@launch
+            withContext(Dispatchers.Main) {
+                if (networks.isEmpty()) {
+                    networks.addAll(recent)
+                    scanStatusMessage =
+                        "Showing Wi-Fi observed in the last 30 minutes. Scan for fresh results."
+                }
+            }
         }
     }
 
@@ -211,6 +242,12 @@ class DashboardViewModel(
     
     var isScanning by mutableStateOf(value = false)
         private set
+
+    /** Serialises the Bluetooth read-modify-write so one address cannot be inserted twice. */
+    private val bluetoothWriteMutex = Mutex()
+
+    /** Bonded names resolved once per scan instead of once per advert. */
+    private var bondedNameCache: Map<String, String> = emptyMap()
 
     private var isWifiScanning = false
     private var isBluetoothScanning = false
@@ -246,6 +283,10 @@ class DashboardViewModel(
         private set
 
     var aiInitializationFailed by mutableStateOf(value = false)
+        private set
+
+    /** True when the deterministic assistant answers because no model is loaded. */
+    var usingOfflineFallback by mutableStateOf(value = false)
         private set
 
     var isAiLoading by mutableStateOf(value = false)
@@ -290,7 +331,10 @@ class DashboardViewModel(
         private set
 
     fun activateOnDeviceAI() {
-        if (tacticalAgent != null && isAiReady) return
+        if (isAiLoading) return
+        // An offline fallback must not block loading a freshly downloaded model;
+        // previously this returned early forever and needed an app restart.
+        if (tacticalAgent != null && !usingOfflineFallback) return
         
         aiScope.launch(exceptionHandler) {
             withContext(Dispatchers.Main) {
@@ -308,24 +352,34 @@ class DashboardViewModel(
 
             try {
                 val agent = SecureActionAgent(getApplication(), pathToUse)
-                agent.initializeEngine()
+                val modelLoaded = targetPath != null && agent.initializeEngine()
+                // Replace, and close, any earlier agent instead of leaking it.
+                tacticalAgent?.takeIf { it !== agent }?.let { previous ->
+                    runCatching { previous.close() }
+                }
 
                 withContext(Dispatchers.Main) {
                     tacticalAgent = agent
+                    usingOfflineFallback = !modelLoaded
                     aiInitializationFailed = false
-                    aiAdviceText = if (targetPath != null) {
-                        "SOPHIA Gemma 3 AI model active. Ready for tactical Q&A."
+                    aiAdviceText = if (modelLoaded) {
+                        "SOPHIA on-device model active. Ready for tactical Q&A."
                     } else {
-                        "SOPHIA offline security assistant active. Ready for tactical Q&A."
+                        "SOPHIA offline security assistant active. No model is loaded."
                     }
                     isAiLoading = false
                 }
             } catch (t: Throwable) {
                 Log.e(tag, "AI initialization failed", t)
+                val fallback = SecureActionAgent(getApplication(), "offline_fallback")
+                tacticalAgent?.takeIf { it !== fallback }?.let { previous ->
+                    runCatching { previous.close() }
+                }
                 withContext(Dispatchers.Main) {
-                    tacticalAgent = SecureActionAgent(getApplication(), "offline_fallback")
-                    aiInitializationFailed = false
-                    aiAdviceText = "SOPHIA offline security assistant active."
+                    tacticalAgent = fallback
+                    usingOfflineFallback = true
+                    aiInitializationFailed = true
+                    aiAdviceText = "SOPHIA offline security assistant active. No model is loaded."
                     isAiLoading = false
                 }
             }
@@ -433,6 +487,12 @@ class DashboardViewModel(
      */
     companion object {
         const val EXPECTED_MODEL_SHA256 = "c3697e3a35c42173ffc3d0b27db27d825c9a4195155e8df818cb468ec4bfa1e8"
+
+        /** Scan sessions are small, but keep the table bounded. */
+        private const val SCAN_SESSION_RETENTION_MS = 90L * 24 * 60 * 60 * 1000
+
+        /** Wi-Fi observations older than this are not shown after a restart. */
+        private const val RECENT_WIFI_WINDOW_MS = 30L * 60 * 1000
 
         fun computeSha256(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")
@@ -616,9 +676,12 @@ class DashboardViewModel(
                 allSummaries.filter { it.signal >= riskTuning.proximityThreshold }.take(2).forEach { device ->
                     add(AssessmentEvidence("Close signal", "${device.name} is currently nearby at ${device.signal} dBm."))
                 }
-                allSummaries.filter { it.type == "WIFI" && it.security?.contains("WPA", ignoreCase = true) == false && it.security?.contains("WEP", ignoreCase = true) == false }
+                allSummaries
+                    .filter { summary ->
+                        summary.type == "WIFI" && summary.security?.let { WifiSecurity.classify(it) } == WifiSecurity.OPEN
+                    }
                     .take(1)
-                    .forEach { device -> add(AssessmentEvidence("Open Wi-Fi", "${device.name} reports no WPA or WEP capability marker.")) }
+                    .forEach { device -> add(AssessmentEvidence("Open Wi-Fi", "${device.name} advertises no link-layer encryption.")) }
                 allSummaries.filter { it.type == "BLUETOOTH" && it.timesSeen >= 5 }.take(1).forEach { device ->
                     add(AssessmentEvidence("Repeated observation", "${device.name} has been observed ${device.timesSeen} times."))
                 }
@@ -793,7 +856,7 @@ class DashboardViewModel(
                 append("Highest-Risk Bluetooth: $name (${topBt.riskScore}/100)\n")
             }
 
-            val openWifi = networks.count { !it.security.contains("WPA", ignoreCase = true) && !it.security.contains("WEP", ignoreCase = true) }
+            val openWifi = networks.count { WifiSecurity.classify(it.security) == WifiSecurity.OPEN }
             if (openWifi > 0) {
                 append("Open Networks: $openWifi unsecured Wi-Fi network(s) detected.\n")
             }
@@ -843,7 +906,7 @@ class DashboardViewModel(
         aiScope.launch(exceptionHandler) {
             withContext(Dispatchers.Main) {
                 isDeepScanning = true
-                deepScanResult = "SOPHIA analyzing target signature..."
+                deepScanResult = "Assessing the target against local rules…"
             }
 
             val agent = tacticalAgent
@@ -876,58 +939,6 @@ class DashboardViewModel(
                 }
             }
         }
-    }
-
-    private fun BluetoothDeviceEntity.toNetworkDevice(app: Application): NetworkDevice {
-        val baseAngle = (this.address.hashCode().toFloat() % 360f)
-        val vendor = OuiLookup.getVendor(app, this.address)
-
-        val displayName = DeviceDisplayName.forBluetooth(
-            rawName = this.nickname ?: this.name,
-            vendor = vendor
-        )
-
-        return NetworkDevice(
-            id = this.address,
-            name = displayName,
-            address = this.address,
-            vendor = vendor,
-            type = DeviceType.BLUETOOTH,
-            signal = this.rssi,
-            favourite = this.favourite,
-            lastSeen = this.lastSeen,
-            firstSeen = this.firstSeen,
-            riskScore = this.riskScore,
-            timesSeen = this.timesSeen,
-            threatScore = this.riskScore.toFloat(),
-            radarAngle = baseAngle,
-        )
-    }
-
-    private fun WifiNetwork.toNetworkDevice(app: Application): NetworkDevice {
-        val baseAngle = (this.bssid.hashCode().toFloat() % 360f)
-        val vendor = OuiLookup.getVendor(app, this.bssid)
-
-        val displayName = DeviceDisplayName.forWifi(
-            ssid = this.ssid,
-            vendor = vendor
-        )
-
-        return NetworkDevice(
-            id = this.bssid,
-            name = displayName,
-            address = this.bssid,
-            vendor = vendor,
-            type = DeviceType.WIFI,
-            signal = this.signal,
-            favourite = false,
-            lastSeen = this.timestamp,
-            firstSeen = this.timestamp,
-            riskScore = this.riskScore,
-            timesSeen = 1,
-            threatScore = this.riskScore.toFloat(),
-            radarAngle = baseAngle + this.angularOffset
-        )
     }
 
     val allRadarDevices: List<NetworkDevice>
@@ -1136,6 +1147,7 @@ class DashboardViewModel(
                 lastAnalysisTimestamp = 0L
                 investigationStore.clearAll()
                 deviceDispositions = emptyMap()
+                dailyBrief = investigationStore.buildDailyBrief()
                 aiAdviceText = "History cleared. Ready for a fresh scan."
             }
         }
@@ -1183,6 +1195,11 @@ class DashboardViewModel(
         }
 
         scanCanceledByUser = false
+        // Background collection stands down so Android does not throttle or
+        // cancel two concurrent platform scans.
+        ScanForegroundService.yieldToManualScan()
+        bondedNameCache = readBondedNames()
+        isThrottled = false
         lastScanRequestTime = now
         isScanning = true
         isWifiScanning = true
@@ -1200,6 +1217,9 @@ class DashboardViewModel(
 
                 // FIX: Run background operations entirely on Dispatchers.IO
                 viewModelScope.launch(Dispatchers.IO + exceptionHandler) {
+                    // Serialise read-modify-write so two adverts for the same
+                    // address cannot both observe "missing" and insert twice.
+                    bluetoothWriteMutex.withLock {
                     try {
                         val existing = bluetoothDao.getDeviceByAddress(device.address)
                         val timestampNow = System.currentTimeMillis()
@@ -1284,6 +1304,7 @@ class DashboardViewModel(
                         }
                     } catch (e: Exception) {
                         Log.e("BT", "Database sync failed", e)
+                    }
                     }
                 }
             },
@@ -1401,30 +1422,41 @@ class DashboardViewModel(
         }
     }
 
+    /**
+     * Resolves bonded names once per scan. Querying `bondedDevices` is a binder
+     * round-trip, so doing it for every advert is needless IPC churn.
+     */
+    @SuppressLint("MissingPermission")
+    private fun readBondedNames(): Map<String, String> {
+        if (!hasBluetoothConnectPermission()) return emptyMap()
+        val adapter = (getApplication<Application>()
+            .getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter ?: return emptyMap()
+        return runCatching {
+            adapter.bondedDevices.orEmpty().mapNotNull { device ->
+                device.name?.takeIf { it.isNotBlank() }?.let { device.address to it }
+            }.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun hasBluetoothConnectPermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            getApplication<Application>().checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED
+
     @SuppressLint("MissingPermission")
     private fun getDisplayName(device: BluetoothDevice): String? {
-        val manager = getApplication<Application>().getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-        val adapter = manager.adapter
-        
-        val hasConnectPermission = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-            getApplication<Application>().checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        } else {
-            true
+        bondedNameCache[device.address]?.takeIf { it.isNotBlank() }?.let { return it }
+        if (!hasBluetoothConnectPermission()) return null
+        return try {
+            device.name?.takeIf { it.isNotBlank() }
+                ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    device.alias?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+        } catch (_: SecurityException) {
+            null
         }
-
-        if (hasConnectPermission) {
-            val bondedMatch = adapter?.bondedDevices?.firstOrNull { it.address == device.address }
-            val bondedName = bondedMatch?.name
-            if (!bondedName.isNullOrBlank()) return bondedName
-
-            val name = device.name
-            if (!name.isNullOrBlank()) return name
-
-            val alias = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) device.alias else null
-            if (!alias.isNullOrBlank()) return alias
-        }
-
-        return null
     }
 
     @Suppress("unused")
@@ -1473,23 +1505,36 @@ class DashboardViewModel(
         }
     }
 
+    /**
+     * Declared last on purpose: Kotlin runs initialisers in source order, so
+     * every property and state list above is guaranteed to exist before the
+     * background hydration coroutines below can touch them.
+     */
+    init {
+        pruneData()
+        observePersistedBluetoothSignals()
+        observePersistedWifiNetworks()
+        preloadOuiDatabase()
+        startAiRequestObserver()
+        checkModelExists()
+        // The model is intentionally not loaded here: a large on-device model
+        // is only worth its memory once the operator asks for it.
+    }
+
     override fun onCleared() {
         super.onCleared()
         stopAutoRefresh()
         
-        // Execute teardown on the dedicated AI thread to maintain thread affinity
-        aiScope.launch {
-            try {
-                tacticalAgent?.let {
-                    it.close()
-                    tacticalAgent = null
-                }
-            } catch (e: Exception) {
-                Log.e(tag, "Error closing AI agent on cleared", e)
-            } finally {
-                // Shut down the dispatcher's underlying executor
-                aiDispatcher.close()
-            }
+        val agent = tacticalAgent
+        tacticalAgent = null
+        try {
+            agent?.close()
+        } catch (e: Exception) {
+            Log.e(tag, "Error closing AI agent on cleared", e)
         }
+        // Cancel the receive loop before shutting the executor down; closing the
+        // dispatcher from inside its own task previously left the loop orphaned.
+        aiScope.cancel()
+        aiDispatcher.close()
     }
 }

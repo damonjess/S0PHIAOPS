@@ -18,13 +18,18 @@ class SecureActionAgent(
     @Volatile
     private var isClosed = false
 
+    /**
+     * @return true only when the on-device model is actually loaded. A missing
+     * or unreadable model returns false so callers can tell the operator that
+     * the deterministic offline assistant is what is answering.
+     */
     fun initializeEngine(): Boolean {
         if (llmInference != null) return true
 
         val modelFile = File(modelPath)
         if (!modelFile.exists()) {
             Log.i(tag, "Model file not found at $modelPath. Operating in offline fallback assistant mode.")
-            return true
+            return false
         }
 
         return try {
@@ -39,7 +44,7 @@ class SecureActionAgent(
         } catch (t: Throwable) {
             Log.e(tag, "Init failed, falling back to offline assistant mode", t)
             llmInference = null
-            true
+            false
         }
     }
 

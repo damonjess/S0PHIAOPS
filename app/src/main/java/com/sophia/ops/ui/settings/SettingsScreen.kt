@@ -1,7 +1,5 @@
 package com.sophia.ops.ui.settings
 
-import android.app.ActivityManager
-import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -47,9 +45,6 @@ fun SettingsScreen(
     onBack: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    var isBackgroundScanEnabled by remember {
-        mutableStateOf(isServiceRunning(context, ScanForegroundService::class.java))
-    }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
 
     Column(
@@ -76,9 +71,8 @@ fun SettingsScreen(
                 SettingToggle(
                     title = "Background scanning",
                     description = "Continue collecting supported Wi-Fi and Bluetooth signals while the app is not open.",
-                    checked = isBackgroundScanEnabled,
+                    checked = ScanForegroundService.isRunning,
                     onCheckedChange = { enabled ->
-                        isBackgroundScanEnabled = enabled
                         if (enabled) ScanForegroundService.startService(context)
                         else ScanForegroundService.stopService(context)
                     },
@@ -271,8 +265,16 @@ fun SettingsScreen(
                     }
                 } else {
                     Text(
-                        "On-device AI is active and ready to assess changing signal conditions.",
-                        color = SophiaThemeColors.statusGreen,
+                        text = if (vm.usingOfflineFallback) {
+                            "Offline assistant active — no on-device model is loaded, or it could not be initialized. Download the model to enable free-form chat."
+                        } else {
+                            "On-device AI is active and ready to assess changing signal conditions."
+                        },
+                        color = if (vm.usingOfflineFallback) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            SophiaThemeColors.statusGreen
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(
@@ -396,13 +398,5 @@ private fun SettingSlider(
             valueRange = valueRange,
             steps = steps,
         )
-    }
-}
-
-@Suppress("DEPRECATION")
-private fun isServiceRunning(context: Context, serviceClass: Class<*>): Boolean {
-    val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-    return manager.getRunningServices(Int.MAX_VALUE).any { service ->
-        serviceClass.name == service.service.className
     }
 }

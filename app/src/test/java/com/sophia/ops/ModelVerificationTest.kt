@@ -1,3 +1,5 @@
+package com.sophia.ops
+
 import com.sophia.ops.viewmodel.DashboardViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

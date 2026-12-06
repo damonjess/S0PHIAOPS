@@ -23,6 +23,9 @@ interface ScanSessionDao {
     @Query("DELETE FROM scan_sessions")
     suspend fun deleteAllSessions()
 
+    @Query("DELETE FROM scan_sessions WHERE timestamp < :thresholdTime")
+    suspend fun pruneSessionsBefore(thresholdTime: Long)
+
     @Query("SELECT COUNT(*) FROM scan_sessions")
     fun getCount(): Flow<Int>
 

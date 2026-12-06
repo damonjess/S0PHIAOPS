@@ -2,6 +2,9 @@ package com.sophia.ops.services
 
 import android.app.*
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -15,6 +18,7 @@ import com.sophia.ops.bluetooth.BluetoothRiskEngine
 import com.sophia.ops.data.db.SophiaDatabase
 import com.sophia.ops.data.entities.BluetoothDeviceEntity
 import com.sophia.ops.data.entities.SignalPoint
+import com.sophia.ops.data.RiskTuningStore
 import com.sophia.ops.data.entities.WifiNetwork
 import com.sophia.ops.wifi.RiskEngine
 import com.sophia.ops.wifi.WifiScanner
@@ -40,6 +44,7 @@ class ScanForegroundService : Service() {
     private lateinit var wifiScanner: WifiScanner
     private lateinit var bluetoothScanner: BluetoothScanner
     private lateinit var db: SophiaDatabase
+    private lateinit var riskTuningStore: RiskTuningStore
 
     @Volatile
     private var backgroundPauseUntilMs = 0L
@@ -55,12 +60,22 @@ class ScanForegroundService : Service() {
         @Volatile
         private var activeInstance: ScanForegroundService? = null
 
+        /** Compose-observable so the settings switch always reflects reality. */
+        var isRunning by mutableStateOf(false)
+            private set
+
         fun startService(context: Context) {
             val intent = Intent(context, ScanForegroundService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (error: Exception) {
+                // Android 12+ can refuse a foreground-service start while the
+                // app is in the background; never crash the settings screen.
+                Log.e(TAG, "Unable to start background scanning", error)
             }
         }
 
@@ -84,9 +99,11 @@ class ScanForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
+        isRunning = true
         wifiScanner = WifiScanner(this)
         bluetoothScanner = BluetoothScanner(this)
         db = SophiaDatabase.getInstance(this)
+        riskTuningStore = RiskTuningStore(this)
         createNotificationChannel()
     }
 
@@ -131,8 +148,16 @@ class ScanForegroundService : Service() {
         if (isBackgroundPaused()) return
         wifiScanner.startScan(
             onResults = { results ->
+                // Background observations must honour the same risk tuning as
+                // foreground scans, as the settings screen promises.
+                val tuning = riskTuningStore.load()
                 val updatedList = results.map {
-                    val risk = RiskEngine.calculate(it.capabilities, it.level)
+                    val risk = RiskEngine.calculate(
+                        security = it.capabilities,
+                        signal = it.level,
+                        sensitivityAdjustment = tuning.sensitivityAdjustment,
+                        proximityThreshold = tuning.proximityThreshold,
+                    )
                     WifiNetwork(
                         ssid = @Suppress("DEPRECATION") it.SSID,
                         bssid = it.BSSID,
@@ -169,10 +194,13 @@ class ScanForegroundService : Service() {
                     }
                     val existing = db.bluetoothDao().getDeviceByAddress(device.address)
                     val timesSeen = (existing?.timesSeen ?: 0) + 1
+                    val tuning = riskTuningStore.load()
                     val risk = BluetoothRiskEngine.calculate(
                         name = name,
                         rssi = rssi,
                         timesSeen = timesSeen,
+                        sensitivityAdjustment = tuning.sensitivityAdjustment,
+                        proximityThreshold = tuning.proximityThreshold,
                     )
                     val now = System.currentTimeMillis()
                     if (existing?.ignored == true) return@launch
@@ -246,7 +274,10 @@ class ScanForegroundService : Service() {
     override fun onDestroy() {
         wifiScanner.cancelScan()
         bluetoothScanner.cancelDiscovery()
-        if (activeInstance === this) activeInstance = null
+        if (activeInstance === this) {
+            activeInstance = null
+            isRunning = false
+        }
         serviceScope.cancel()
         super.onDestroy()
     }

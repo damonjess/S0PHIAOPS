@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -66,6 +67,13 @@ fun AppNavigation(
         Screen.History,
         Screen.More,
     )
+
+    // Continuous scanning belongs to the app session, not to a single tab:
+    // moving from Home to Devices used to silently stop the loop.
+    DisposableEffect(viewModel) {
+        viewModel.startAutoRefresh()
+        onDispose { viewModel.stopAutoRefresh() }
+    }
 
     Scaffold(
         bottomBar = {

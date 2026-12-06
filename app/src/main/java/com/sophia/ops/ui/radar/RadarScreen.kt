@@ -45,7 +45,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,13 +96,6 @@ fun RadarScreen(
         ),
         label = "SweepAngle"
     )
-
-    DisposableEffect(vm) {
-        vm.startAutoRefresh()
-        onDispose {
-            vm.stopAutoRefresh()
-        }
-    }
 
     val scansToday by vm.scansToday.collectAsState()
     val wifiFoundToday by vm.wifiFoundToday.collectAsState()
@@ -403,11 +395,13 @@ fun RadarScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     
-                    Text(
-                        text = "IP Address: ${device.ipAddress}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.7f)
-                    )
+                    if (device.ipAddress.isNotBlank() && device.ipAddress != "Unknown") {
+                        Text(
+                            text = "IP Address: ${device.ipAddress}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.7f)
+                        )
+                    }
 
                     val context = LocalContext.current
                     val vendorName = remember(device.address) {
@@ -420,9 +414,13 @@ fun RadarScreen(
                     )
                     
                     Text(
-                        text = "Threat Level: ${device.threatScore.toInt()}%",
+                        text = "Risk score: ${device.riskScore}/100",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (device.threatScore > 50) SophiaThemeColors.statusRed else SophiaThemeColors.statusYellow
+                        color = when {
+                            device.riskScore >= 60 -> SophiaThemeColors.statusRed
+                            device.riskScore >= 30 -> SophiaThemeColors.statusYellow
+                            else -> SophiaThemeColors.statusGreen
+                        }
                     )
                     
                     Text(
