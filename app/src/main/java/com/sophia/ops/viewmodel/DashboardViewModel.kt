@@ -387,7 +387,7 @@ class DashboardViewModel(
     }
 
     fun downloadModel(
-        modelUrl: String = "https://storage.googleapis.com/mediapipe-models/llm/gemma-2b-it-cpu-int4.task",
+        modelUrl: String = MODEL_DOWNLOAD_URL,
         expectedSha256: String = EXPECTED_MODEL_SHA256
     ) {
         if (isDownloading) return
@@ -412,6 +412,8 @@ class DashboardViewModel(
                     readTimeout = 30_000
                     instanceFollowRedirects = true
                     requestMethod = "GET"
+                    // The model host rejects requests with no user agent.
+                    setRequestProperty("User-Agent", "S0PHIA-OPS/1.0 (Android)")
                     connect()
                 }
                 connection = httpConnection
@@ -473,7 +475,7 @@ class DashboardViewModel(
                     if (tacticalAgent == null) {
                         tacticalAgent = SecureActionAgent(getApplication(), "offline_fallback")
                     }
-                    aiAdviceText = "Download failed (${e.localizedMessage ?: "HTTP 404"}). SOPHIA offline assistant active."
+                    aiAdviceText = "Download failed (${e.localizedMessage ?: "unknown error"}). SOPHIA offline assistant active."
                 }
             } finally {
                 connection?.disconnect()
@@ -486,7 +488,14 @@ class DashboardViewModel(
      * Enforces checksum validation during model.task downloads and initialization.
      */
     companion object {
-        const val EXPECTED_MODEL_SHA256 = "c3697e3a35c42173ffc3d0b27db27d825c9a4195155e8df818cb468ec4bfa1e8"
+        /**
+         * Public, ungated LiteRT build of Qwen2.5-0.5B-Instruct for MediaPipe Tasks GenAI.
+         * The previous Google-hosted Gemma 2B URL was removed upstream and now returns HTTP 404.
+         */
+        const val MODEL_DOWNLOAD_URL =
+            "https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/resolve/main/Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task"
+
+        const val EXPECTED_MODEL_SHA256 = "e608953f169aeb1bd7b9155fec2559825e08453fc209b84eda3a781ed0452fd2"
 
         /** Scan sessions are small, but keep the table bounded. */
         private const val SCAN_SESSION_RETENTION_MS = 90L * 24 * 60 * 60 * 1000

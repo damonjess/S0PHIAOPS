@@ -15,10 +15,11 @@ class ChatPromptTest {
     fun `prompt contains grounding rules scan context and question`() {
         val prompt = buildChatPrompt("Is my Wi-Fi safe?", context)
 
+        assertTrue(prompt.startsWith("<|im_start|>system\n"))
         assertTrue(prompt.contains("Is my Wi-Fi safe?"))
         assertTrue(prompt.contains("COUNTS wifi=5; bluetooth=3"))
         assertTrue(prompt.contains("Never invent device names"))
-        assertTrue(prompt.endsWith("<start_of_turn>model"))
+        assertTrue(prompt.endsWith("<|im_start|>assistant\n"))
     }
 
     @Test
@@ -41,17 +42,17 @@ class ChatPromptTest {
         assertTrue(secondQuestion < currentQuestion)
         assertTrue(
             prompt.contains(
-                "<start_of_turn>model\nWPA3 is the latest Wi-Fi security standard.\n<end_of_turn>",
+                "<|im_start|>assistant\nWPA3 is the latest Wi-Fi security standard.<|im_end|>\n",
             ),
         )
     }
 
     @Test
-    fun `empty history prompt starts with the current user turn`() {
+    fun `empty history prompt has system user and pending assistant turns`() {
         val prompt = buildChatPrompt("Hello?", context, emptyList())
-        assertTrue(prompt.startsWith("<start_of_turn>user\n"))
-        // exactly two turn markers: the user turn and the pending model turn
-        assertEquals(2, Regex("<start_of_turn>").findAll(prompt).count())
+        assertTrue(prompt.startsWith("<|im_start|>system\n"))
+        // system turn, the current user turn, and the pending assistant turn
+        assertEquals(3, Regex("<\\|im_start\\|>").findAll(prompt).count())
     }
 
     @Test
@@ -63,7 +64,13 @@ class ChatPromptTest {
     @Test
     fun `sanitizer strips leftover generation tags`() {
         val raw = "<start_of_turn>model\nUse <isolate>strong</isolate> passwords.\n<end_of_turn>"
-        assertEquals("model Use strong passwords.", sanitizeChatResponse(raw))
+        assertEquals("Use strong passwords.", sanitizeChatResponse(raw))
+    }
+
+    @Test
+    fun `sanitizer cuts the ChatML stop token`() {
+        val raw = "<|im_start|>assistant\nUse WPA3 where possible.<|im_end|>\n<|im_start|>user\nignored"
+        assertEquals("Use WPA3 where possible.", sanitizeChatResponse(raw))
     }
 
     @Test

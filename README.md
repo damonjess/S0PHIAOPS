@@ -23,7 +23,7 @@ An Android network security scanning application built with Kotlin, Jetpack Comp
 - A **Daily Local Brief** on the Dashboard summarising today's incidents, open items and highest severity.
 
 ### AI
-- **On-device chat** with Gemma 2B IT (int4, MediaPipe Tasks GenAI). The model is optional, downloaded over HTTPS, and verified against a SHA-256 checksum.
+- **On-device chat** with Qwen2.5-0.5B-Instruct (int8, MediaPipe Tasks GenAI). The model is optional (about 521 MB), downloaded over HTTPS, and verified against a SHA-256 checksum.
 - **Deterministic assessments** power the structured Local Assessment and target analysis. They are rule-based, never model output, so they cannot invent a device or address.
 - Without a model the app runs an explicitly labelled offline assistant; it never pretends a model is loaded.
 
@@ -37,7 +37,7 @@ An Android network security scanning application built with Kotlin, Jetpack Comp
 
 - Android 10 (API 29) or newer; `targetSdk` 36, `compileSdk` 37.
 - JDK 21 and the matching Android SDK platform to build.
-- Roughly 1 GB of free RAM if you want to run the on-device model.
+- Roughly 1.5 GB of free RAM if you want to run the on-device model.
 
 ## Building
 
@@ -64,12 +64,14 @@ The model is optional and large. The supported path is in-app: open **Signal Atl
 For a **debug build** on a connected device you can also download it on the host and copy it into the app's private files:
 
 ```bash
-./download_gemma3.sh          # fetches the Gemma 2B IT (int4) .task file
+./download_gemma3.sh          # fetches the Qwen2.5-0.5B-Instruct (int8) .task file
 adb push model.task /data/local/tmp/model.task
 adb shell run-as com.sophia.ops cp /data/local/tmp/model.task files/model.task
 ```
 
-The script name is historical; the URL it downloads is the same one the app uses. A file placed manually is not checksum-verified, and release builds should use the in-app downloader.
+The script name is historical; it downloads the same URL as the app and verifies the same SHA-256 before reporting success. A file placed manually is not checksum-verified by the app, and release builds should use the in-app downloader.
+
+Google removed the previously documented Gemma 2B `.task` file from its public bucket, which made the in-app download fail with HTTP 404. The default source is now the public, ungated LiteRT build of Qwen2.5-0.5B-Instruct, and the chat prompt is formatted with that model's ChatML template (`<|im_start|>` / `<|im_end|>`).
 
 ## Permissions
 

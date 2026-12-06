@@ -35,7 +35,7 @@ class SecureActionAgent(
         return try {
             val inferenceOptions = LlmInference.LlmInferenceOptions.builder()
                 .setModelPath(modelPath)
-                .setMaxTokens(512)
+                .setMaxTokens(1024)
                 .build()
 
             llmInference = LlmInference.createFromOptions(context, inferenceOptions)
@@ -190,30 +190,32 @@ Only mention the scan context when it is actually relevant to the question — o
 """.trimIndent()
 
 /**
- * Assembles the Gemma-format chat prompt. Prior conversation turns come first
- * so follow-up questions keep their meaning, then the current turn re-states
- * the grounding rules and the latest scan context.
+ * Assembles a ChatML prompt, which is the format the bundled Qwen2.5 tokenizer
+ * expects (its task metadata ships the same <|im_start|>/<|im_end|> template).
+ * Prior conversation turns come first so follow-up questions keep their meaning,
+ * then the current turn carries the grounding rules and the latest scan context.
  */
 internal fun buildChatPrompt(
     question: String,
     environmentContext: String,
     history: List<ChatTurn> = emptyList(),
 ): String = buildString {
-    history.forEach { turn ->
-        if (turn.role == ChatTurn.ROLE_USER) {
-            append("<start_of_turn>user\n${turn.text}\n<end_of_turn>\n")
-        } else {
-            append("<start_of_turn>model\n${turn.text}\n<end_of_turn>\n")
-        }
-    }
-    append("<start_of_turn>user\n")
+    append("<|im_start|>system\n")
     append(GROUNDING_RULES)
-    append("\n\nSCAN CONTEXT:\n")
+    append("<|im_end|>\n")
+    history.forEach { turn ->
+        val role = if (turn.role == ChatTurn.ROLE_USER) "user" else "assistant"
+        append("<|im_start|>").append(role).append('\n')
+        append(turn.text)
+        append("<|im_end|>\n")
+    }
+    append("<|im_start|>user\n")
+    append("SCAN CONTEXT:\n")
     append(environmentContext)
     append("\n\nQuestion: ")
     append(question)
-    append("\n<end_of_turn>\n")
-    append("<start_of_turn>model")
+    append("<|im_end|>\n")
+    append("<|im_start|>assistant\n")
 }
 
 /**
@@ -222,12 +224,13 @@ internal fun buildChatPrompt(
  */
 internal fun sanitizeChatResponse(raw: String): String {
     var text = raw
+        .substringBefore("<|im_end|>")
         .substringBefore("<end_of_turn>")
         .replace(Regex("<.*?>"), "")
         .replace(Regex("[`*#~_]+"), "")
         .replace(Regex("\\s+"), " ")
         .replace(
-            Regex("^(?:model\\s+)?(?:s0phia|sophia|assistant|model)\\s*:\\s*", RegexOption.IGNORE_CASE),
+            Regex("^(?:(?:model|assistant|s0phia|sophia)\\b\\s*:?\\s*)+", RegexOption.IGNORE_CASE),
             "",
         )
         .trim()
