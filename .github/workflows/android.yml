@@ -25,7 +25,17 @@ jobs:
       run: chmod +x gradlew
 
     - name: Run Lint
-      run: ./gradlew lint
+      run: |
+        set -o pipefail
+        ./gradlew lint 2>&1 | tee /tmp/lint.log || {
+          start=$(grep -n "What went wrong" /tmp/lint.log | head -1 | cut -d: -f1)
+          [ -z "$start" ] && start=$(( $(wc -l < /tmp/lint.log) - 9 ))
+          [ "$start" -lt 1 ] && start=1
+          sed -n "${start},$((start+9))p" /tmp/lint.log | tr -d '\r' | sed 's/%/%25/g' | while IFS= read -r line; do
+            echo "::error title=Gradle::$line"
+          done
+          exit 1
+        }
 
     - name: Build Debug APK
       run: ./gradlew assembleDebug
