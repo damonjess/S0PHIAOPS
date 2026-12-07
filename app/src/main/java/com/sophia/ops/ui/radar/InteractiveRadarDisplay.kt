@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +60,6 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 private enum class AtlasGestureMode { ROTATE, PAN }
 
@@ -80,7 +80,7 @@ private val LegendText = Color(0xCCBFE9FF)
 // ── Layout, as fractions of the canvas' smaller side / of the main ring ──────
 private const val RING_FRACTION = 0.34f    // main "10m" ring radius
 private const val COMPASS_FRACTION = 0.32f // compass disc, relative to main ring
-private const val MID_RING = 0.57f         // "5m" ring, relative to main ring
+private const val MID_RING = 0.5f          // "5m" ring, relative to main ring
 private const val HALO = 1.22f             // thin outer halo ring, relative to main ring
 
 /**
@@ -94,7 +94,16 @@ fun InteractiveRadarDisplay(
     modifier: Modifier = Modifier,
     sweepAngle: Float = 220f,
 ) {
-    var heading by remember { mutableFloatStateOf(0f) }
+    // Turning the phone turns the dial: the sensor azimuth is applied as the
+    // inverse of the device rotation, so north stays over real north while "up"
+    // keeps pointing where the phone points. Manual drags add an offset on top,
+    // so the map can still be spun by hand.
+    val compassAzimuth = rememberCompassAzimuth()
+    var manualRotation by remember { mutableFloatStateOf(0f) }
+    val heading = normalizeAngle(manualRotation - (compassAzimuth ?: 0f))
+    // Read inside the tap handler so a moving heading never restarts gesture
+    // detection (that would swallow taps while the phone is turning).
+    val currentHeading by rememberUpdatedState(heading)
     var zoom by remember { mutableFloatStateOf(1f) }
     var mapOffset by remember { mutableStateOf(Offset.Zero) }
     var gestureMode by remember { mutableStateOf(AtlasGestureMode.ROTATE) }
@@ -111,8 +120,8 @@ fun InteractiveRadarDisplay(
 
     val displayDevices = devices
 
-    // Rank-based radial placement: spreads nodes across the 5m..10m band instead
-    // of piling them all on the rim when every real signal is weak (-80..-95 dBm).
+    // Distance-based radial placement: a blip moves toward the centre as its
+    // signal gets stronger, so walking up to a device visibly closes the range.
     val radialFractions = remember(displayDevices) { computeRadialFractions(displayDevices) }
 
     // Bluetooth first, Wi-Fi on top (as in the mock), capped to strongest 60 devices.
@@ -130,7 +139,8 @@ fun InteractiveRadarDisplay(
                         detectTransformGestures { _, pan, zoomChange, rotationChange ->
                             zoom = (zoom * zoomChange).coerceIn(0.72f, 1.75f)
                             when (gestureMode) {
-                                AtlasGestureMode.ROTATE -> heading = normalizeAngle(heading + pan.x * 0.32f + rotationChange)
+                                AtlasGestureMode.ROTATE ->
+                                    manualRotation = normalizeAngle(manualRotation + pan.x * 0.32f + rotationChange)
                                 AtlasGestureMode.PAN -> {
                                     mapOffset = Offset(
                                         x = (mapOffset.x + pan.x).coerceIn(-110f, 110f),
@@ -140,13 +150,13 @@ fun InteractiveRadarDisplay(
                             }
                         }
                     }
-                    .pointerInput(displayDevices, radialFractions, heading, zoom, mapOffset, vm.radarRangeMultiplier, vm.selectedRadarDevice) {
+                    .pointerInput(displayDevices, radialFractions, zoom, mapOffset, vm.radarRangeMultiplier, vm.selectedRadarDevice) {
                         detectTapGestures { tap ->
                             val viewport = Size(size.width.toFloat(), size.height.toFloat())
                             val hitRadius = 48f * (minOf(viewport.width, viewport.height) / 1000f)
                             fun distanceTo(device: NetworkDevice): Double {
                                 val point = atlasPoint(
-                                    device, viewport, heading, zoom * vm.radarRangeMultiplier, mapOffset,
+                                    device, viewport, currentHeading, zoom * vm.radarRangeMultiplier, mapOffset,
                                     radialFractions[device.id] ?: 0.8f,
                                 )
                                 return hypot((tap.x - point.x).toDouble(), (tap.y - point.y).toDouble())
@@ -226,7 +236,7 @@ fun InteractiveRadarDisplay(
                 drawIntoCanvas { canvas ->
                     val native = canvas.nativeCanvas
                     val pad = 6f * u
-                    native.drawText("2m", center.x - compassRadius - ringLabelPaint.measureText("2m") - pad, center.y - pad, ringLabelPaint)
+                    native.drawText("3m", center.x - compassRadius - ringLabelPaint.measureText("3m") - pad, center.y - pad, ringLabelPaint)
                     native.drawText("5m", center.x + pad, center.y - midRadius - pad, ringLabelPaint)
                     native.drawText("5m", center.x + midRadius + pad, center.y - pad, ringLabelPaint)
                     native.drawText("10m", center.x + radius - ringLabelPaint.measureText("10m") - pad, center.y - pad, ringLabelPaint)
@@ -404,24 +414,6 @@ fun InteractiveRadarDisplay(
 }
 
 // ── Placement ────────────────────────────────────────────────────────────────
-
-/**
- * Maps each device to a radial fraction (0..1 of the main ring) by signal RANK, not absolute dBm.
- * Strongest devices land just inside the 5m ring, weakest at the rim, with a little hash jitter.
- */
-private fun computeRadialFractions(devices: List<NetworkDevice>): Map<String, Float> {
-    if (devices.isEmpty()) return emptyMap()
-    val sorted = devices.sortedByDescending { it.signal }
-    val denominator = (sorted.size - 1).coerceAtLeast(1).toFloat()
-    val result = HashMap<String, Float>(sorted.size)
-    sorted.forEachIndexed { index, device ->
-        val rank = index / denominator
-        val hash = abs(device.address.hashCode())
-        val jitter = (((hash / 13) % 11) - 5) * 0.012f
-        result[device.id] = (0.52f + 0.52f * sqrt(rank) + jitter).coerceIn(0.50f, 1.06f)
-    }
-    return result
-}
 
 /** Real scan results don't set radarAngle (it defaults to 0), so derive a stable spread from the address. */
 private fun nodeAngle(device: NetworkDevice): Float {
@@ -731,8 +723,6 @@ private fun hexagonPath(cx: Float, cy: Float, r: Float): Path {
     path.close()
     return path
 }
-
-private fun normalizeAngle(value: Float): Float = ((value % 360f) + 360f) % 360f
 
 private fun Color.toArgb(): Int = android.graphics.Color.argb(
     (alpha * 255).toInt(),
