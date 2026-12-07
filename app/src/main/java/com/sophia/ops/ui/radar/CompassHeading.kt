@@ -96,3 +96,25 @@ internal fun smoothAzimuth(previous: Float, next: Float, factor: Float = 0.18f):
     val delta = ((next - previous + 540f) % 360f) - 180f
     return normalizeAngle(previous + delta * factor)
 }
+
+/** Which way the dial is oriented. */
+internal enum class AtlasCompassMode { HEADING_UP, NORTH_UP }
+
+/**
+ * Rotation applied to the dial, in degrees clockwise. Bearings are drawn at
+ * (bearing + heading), so this is also the screen angle of north.
+ *
+ * [AtlasCompassMode.HEADING_UP] counter-rotates against the sensor, keeping the
+ * top of the dial pointing where the phone points. [AtlasCompassMode.NORTH_UP]
+ * pins north to the top and leaves the sensor out of it. A manual drag is an
+ * offset on top of either mode, so the dial can still be spun to any angle.
+ */
+internal fun dialHeading(
+    manualRotation: Float,
+    azimuth: Float?,
+    mode: AtlasCompassMode,
+): Float = when {
+    mode == AtlasCompassMode.NORTH_UP -> normalizeAngle(manualRotation)
+    azimuth == null -> normalizeAngle(manualRotation)
+    else -> normalizeAngle(manualRotation - azimuth)
+}

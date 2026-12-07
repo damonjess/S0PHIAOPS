@@ -2,6 +2,8 @@ package com.sophia.ops.ui.radar
 
 import android.graphics.Paint
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.SignalCellularAlt
@@ -30,6 +33,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -45,6 +49,8 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -94,13 +100,15 @@ fun InteractiveRadarDisplay(
     modifier: Modifier = Modifier,
     sweepAngle: Float = 220f,
 ) {
-    // Turning the phone turns the dial: the sensor azimuth is applied as the
-    // inverse of the device rotation, so north stays over real north while "up"
-    // keeps pointing where the phone points. Manual drags add an offset on top,
-    // so the map can still be spun by hand.
+    // Turning the phone turns the dial: in heading-up mode the sensor azimuth is
+    // applied as the inverse of the device rotation, so north stays over real
+    // north while "up" keeps pointing where the phone points. The compass button
+    // pins north to the top when a fixed reference is wanted. Manual drags add an
+    // offset on top of either mode, so the map can still be spun by hand.
     val compassAzimuth = rememberCompassAzimuth()
     var manualRotation by remember { mutableFloatStateOf(0f) }
-    val heading = normalizeAngle(manualRotation - (compassAzimuth ?: 0f))
+    var compassMode by remember { mutableStateOf(AtlasCompassMode.HEADING_UP) }
+    val heading = dialHeading(manualRotation, compassAzimuth, compassMode)
     // Read inside the tap handler so a moving heading never restarts gesture
     // detection (that would swallow taps while the phone is turning).
     val currentHeading by rememberUpdatedState(heading)
@@ -409,7 +417,104 @@ fun InteractiveRadarDisplay(
                 Icon(Icons.Default.SignalCellularAlt, "Cellular", tint = LegendText, modifier = Modifier.size(20.dp))
                 Icon(Icons.Default.BatteryFull, "Battery", tint = LegendText, modifier = Modifier.size(20.dp))
             }
+
+            // Compass control: the needle tracks true north, so it shows at a
+            // glance how far the map has been turned. One tap snaps back to
+            // north-up; tapping again returns to following the phone.
+            val northIsUp = compassMode == AtlasCompassMode.NORTH_UP
+            CompassResetButton(
+                heading = heading,
+                caption = when {
+                    northIsUp -> "N-UP"
+                    compassAzimuth != null -> "HDG"
+                    else -> "MANUAL"
+                },
+                onClick = {
+                    if (northIsUp && abs(manualRotation) < 0.5f) {
+                        compassMode = AtlasCompassMode.HEADING_UP
+                    } else {
+                        manualRotation = 0f
+                        compassMode = AtlasCompassMode.NORTH_UP
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 10.dp, bottom = 42.dp),
+            )
         }
+    }
+}
+
+/**
+ * Google-Maps-style compass control. The needle points at true north on the
+ * dial, so it shows at a glance how far the view has been turned, and one tap
+ * snaps back to north-up. Tapping again returns to heading-up, where the top of
+ * the dial is wherever the phone is pointing.
+ */
+@Composable
+private fun CompassResetButton(
+    heading: Float,
+    caption: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .clip(CircleShape)
+                .background(Color(0xE6041019))
+                .semantics { contentDescription = "Compass $caption" }
+                .clickable(onClickLabel = "Toggle north-up", onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val c = center
+                val r = size.minDimension / 2f
+                drawCircle(CyanMid.copy(alpha = 0.10f), r * 0.92f, c)
+                drawCircle(CyanMid.copy(alpha = 0.55f), r - 1f, c, style = Stroke(width = 1.6f))
+                // The needle is drawn pointing up, then rotated by the dial
+                // heading so its bright half always sits on real north.
+                rotate(degrees = heading, pivot = c) {
+                    val tip = r * 0.58f
+                    val wing = r * 0.19f
+                    val waist = r * 0.08f
+                    drawPath(
+                        Path().apply {
+                            moveTo(c.x, c.y - tip)
+                            lineTo(c.x + wing, c.y + waist)
+                            lineTo(c.x, c.y)
+                            lineTo(c.x - wing, c.y + waist)
+                            close()
+                        },
+                        CyanBright,
+                    )
+                    drawPath(
+                        Path().apply {
+                            moveTo(c.x, c.y + tip)
+                            lineTo(c.x + wing, c.y - waist)
+                            lineTo(c.x, c.y)
+                            lineTo(c.x - wing, c.y - waist)
+                            close()
+                        },
+                        CyanMid.copy(alpha = 0.38f),
+                    )
+                }
+                drawCircle(NodeOutline, r * 0.11f, c)
+                drawCircle(Color.White.copy(alpha = 0.85f), r * 0.055f, c)
+            }
+        }
+        Text(
+            text = caption,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 9.sp,
+            letterSpacing = 0.8.sp,
+            color = LegendText.copy(alpha = 0.8f),
+        )
     }
 }
 

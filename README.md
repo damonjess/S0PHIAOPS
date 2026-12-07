@@ -11,7 +11,7 @@ An Android network security scanning application built with Kotlin, Jetpack Comp
 - **Optional background collection** through a foreground service. It yields to a manual scan and applies the same risk-tuning settings.
 
 ### Investigation
-- **Signal Atlas**: an interactive map of nearby Wi-Fi networks and Bluetooth devices. The dial turns with the phone's compass, and each blip's radius follows the distance estimated from its signal strength, so a device you walk toward moves closer to the centre. Zoom, pan, range and selectable targets are still available; distance is an estimate, not a measurement.
+- **Signal Atlas**: an interactive map of nearby Wi-Fi networks and Bluetooth devices. The dial turns with the phone's compass, and each blip's radius follows the distance estimated from its signal strength, so a device you walk toward moves closer to the centre. A compass button shows where north is and snaps the dial back to north-up (tap it again to follow the phone), so the orientation stays known after a manual spin. Zoom, pan, range and selectable targets are still available; distance is an estimate, not a measurement.
 - **Device list** with search, filters and sorting. Risk chips come from the same mapping as the atlas.
 - **Device details**: signal trend, review states (Trust / Watch / Clear), local labels and notes, and a read-only BLE GATT explorer that never pairs, writes or subscribes.
 - **Local profiles**: save an explicit baseline per device and compare later observations (name, services, standard values, signal, risk). Missing data is never reported as a change.
