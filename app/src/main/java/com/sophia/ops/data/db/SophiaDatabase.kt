@@ -20,7 +20,7 @@ import com.sophia.ops.data.entities.ScanSession
         BluetoothDeviceEntity::class,
         ScanSession::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -87,6 +87,19 @@ abstract class SophiaDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Migration v14 → v15: stores the service UUIDs advertised by a BLE
+         * peripheral. Watch rules match them, and the column is additive with
+         * a JSON-array default so existing observations stay valid.
+         */
+        private val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE bluetooth_devices ADD COLUMN serviceUuids TEXT NOT NULL DEFAULT '[]'"
+                )
+            }
+        }
+
         fun getInstance(context: Context): SophiaDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -94,7 +107,7 @@ abstract class SophiaDatabase : RoomDatabase() {
                     SophiaDatabase::class.java,
                     "sophia-db"
                 )
-                .addMigrations(MIGRATION_12_13, MIGRATION_13_14)
+                .addMigrations(MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
                 INSTANCE = instance

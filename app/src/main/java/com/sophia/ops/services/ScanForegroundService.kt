@@ -181,7 +181,7 @@ class ScanForegroundService : Service() {
     private fun performBluetoothScan() {
         if (isBackgroundPaused()) return
         bluetoothScanner.startDiscovery(
-            onDeviceFound = { device, rssi ->
+            onDeviceFound = { device, rssi, serviceUuids ->
                 serviceScope.launch {
                     val name = try {
                         if (ActivityCompat.checkSelfPermission(this@ScanForegroundService, android.Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
@@ -219,6 +219,7 @@ class ScanForegroundService : Service() {
                                 rssi = rssi,
                                 timesSeen = 1,
                                 signalHistory = trimmedHistory,
+                                serviceUuids = serviceUuids,
                             ),
                         )
                     } else {
@@ -229,6 +230,7 @@ class ScanForegroundService : Service() {
                                 rssi = rssi,
                                 timesSeen = timesSeen,
                                 signalHistory = trimmedHistory,
+                                serviceUuids = if (serviceUuids.isEmpty()) existing.serviceUuids else serviceUuids,
                             ),
                         )
                     }

@@ -15,7 +15,9 @@ data class NetworkDevice(
     val threatScore: Float = riskScore.toFloat(),
     val radarAngle: Float = 0f,
     val ipAddress: String = "Unknown",
-    val status: String = "Active"
+    val status: String = "Active",
+    /** Advertised BLE service UUIDs; empty for Wi-Fi and classic Bluetooth. */
+    val serviceUuids: List<String> = emptyList(),
 )
 
 enum class DeviceType {

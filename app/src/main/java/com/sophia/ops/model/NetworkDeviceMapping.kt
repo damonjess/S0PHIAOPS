@@ -27,6 +27,7 @@ fun BluetoothDeviceEntity.toNetworkDevice(context: Context): NetworkDevice {
         timesSeen = timesSeen,
         threatScore = riskScore.toFloat(),
         radarAngle = address.hashCode().toFloat() % 360f,
+        serviceUuids = serviceUuids,
     )
 }
 

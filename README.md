@@ -6,7 +6,7 @@ An Android network security scanning application built with Kotlin, Jetpack Comp
 
 ### Scanning
 - **Wi-Fi discovery** with security classification that understands WPA3 (SAE) and Enhanced Open (OWE), not just the literal WPA/WEP markers.
-- **Bluetooth LE and classic discovery** in parallel, with bounded timeouts and explicit failure messages instead of a silent empty scan.
+- **Bluetooth LE and classic discovery** in parallel, with bounded timeouts and explicit failure messages instead of a silent empty scan. Advertised BLE service UUIDs are retained so rules can match them.
 - **Manual or continuous scanning** with a working Stop control, cooldown messaging, and handling for Android's scan-rate throttling.
 - **Optional background collection** through a foreground service. It yields to a manual scan and applies the same risk-tuning settings.
 
@@ -18,6 +18,7 @@ An Android network security scanning application built with Kotlin, Jetpack Comp
 - **History**: scan sessions plus a timeline of local analyst incidents with acknowledge/resolve, and PDF/CSV export through the Android share sheet.
 
 ### Risk and alerts
+- **Watch rules** on a Wi-Fi SSID, BSSID/OUI prefix, Bluetooth name or service UUID, with **highlight**, **notify** and **mute** actions. Mute wins over notify for the same observation, and a broad rule sends at most three notifications per scan. Muted devices stay visible and are still scored — they just cannot raise a device-driven alert.
 - Transparent, tunable scoring: score-sensitivity adjustment, nearby-signal threshold, trusted-device exclusion, watchlist alerts.
 - In-device notifications only after a qualifying live scan, with a configurable cooldown.
 - A **Daily Local Brief** on the Dashboard summarising today's incidents, open items and highest severity.
@@ -90,7 +91,7 @@ If permissions are declined permanently, the app shows a rationale with a direct
 
 ## Data and retention
 
-- Room database `sophia-db`, schema version 14, exported to `app/schemas` at build time (keep those files in version control so migrations stay verifiable).
+- Room database `sophia-db`, schema version 15, exported to `app/schemas` at build time (keep those files in version control so migrations stay verifiable).
 - Bluetooth traces older than 24 hours are pruned, except favourites, named or annotated devices, ignored devices, and trusted/watchlisted addresses.
 - Scan sessions are retained for 90 days.
 - The 20 most recent analyst incidents are kept in app-private preferences.

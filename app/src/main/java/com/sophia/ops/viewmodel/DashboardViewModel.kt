@@ -34,6 +34,13 @@ import com.sophia.ops.wifi.WifiScanner
 import com.sophia.ops.wifi.WifiSecurity
 import com.sophia.ops.model.NetworkDevice
 import com.sophia.ops.model.toNetworkDevice
+import com.sophia.ops.rules.WatchAction
+import com.sophia.ops.rules.WatchField
+import com.sophia.ops.rules.WatchRule
+import com.sophia.ops.rules.WatchRuleMatcher
+import com.sophia.ops.rules.WatchRuleStore
+import com.sophia.ops.rules.WatchTarget
+import com.sophia.ops.rules.toWatchTarget
 import com.sophia.ops.ai.SecureActionAgent
 import com.sophia.ops.ai.ChatTurn
 import com.sophia.ops.ai.DeviceSummary
@@ -72,6 +79,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.milliseconds
@@ -118,6 +126,7 @@ class DashboardViewModel(
     private val investigationStore = InvestigationStore(application)
     private val localAlertNotifier = LocalAlertNotifier(application)
     private val riskTuningStore = RiskTuningStore(application)
+    private val watchRuleStore = WatchRuleStore(application)
 
     var radarAutoRotate by mutableStateOf(radarPreferences.getBoolean("radar_auto_rotate", false))
         private set
@@ -137,6 +146,10 @@ class DashboardViewModel(
         private set
     var deviceDispositions by mutableStateOf(investigationStore.loadDispositions())
         private set
+    var watchRules by mutableStateOf(watchRuleStore.load())
+        private set
+    var lastRuleAlertStatus by mutableStateOf("No watch-rule alert has been sent in this session.")
+        private set
     var riskTuning by mutableStateOf(riskTuningStore.load())
         private set
     var inDeviceAlertsEnabled by mutableStateOf(radarPreferences.getBoolean("in_device_alerts_enabled", true))
@@ -148,6 +161,7 @@ class DashboardViewModel(
     var lastAlertStatus by mutableStateOf("No local alert has been sent in this session.")
         private set
     private var lastAlertTimestamp = radarPreferences.getLong("last_local_alert_timestamp", 0L)
+    private var lastRuleAlertTimestamp = radarPreferences.getLong("last_rule_alert_timestamp", 0L)
     
     private fun checkModelExists() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -503,6 +517,12 @@ class DashboardViewModel(
         /** Wi-Fi observations older than this are not shown after a restart. */
         private const val RECENT_WIFI_WINDOW_MS = 30L * 60 * 1000
 
+        /** Minimum gap between two watch-rule alerts; rules are for live scans. */
+        private const val RULE_ALERT_COOLDOWN_MS = 60_000L
+
+        /** A broad rule must not flood the notification shade. */
+        private const val MAX_RULE_ALERTS_PER_SCAN = 3
+
         fun computeSha256(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { input ->
@@ -654,9 +674,23 @@ class DashboardViewModel(
             }
 
             val allSummaries = (wifiSummaries + bleSummaries).sortedByDescending { it.riskScore }
+            // Muted observations stay visible and are still scored, but they
+            // must not raise a device-driven alert.
+            val mutedAddresses = allSummaries
+                .filter { WatchRuleMatcher.isMuted(watchRules, it.watchTarget()) }
+                .map { it.address }
+                .toSet()
+            val ruleEvidence = allSummaries
+                .filter { it.address !in mutedAddresses }
+                .mapNotNull { device ->
+                    val rule = WatchRuleMatcher.matchingRules(watchRules, device.watchTarget())
+                        .firstOrNull() ?: return@mapNotNull null
+                    AssessmentEvidence("Watch rule match", "${device.name} matched the rule \"${rule.label}\".")
+                }
+                .take(2)
             val topThreat = allSummaries.firstOrNull()
             val newThreats = allSummaries.filter {
-                it.isNew && it.riskScore > 20 &&
+                it.isNew && it.riskScore > 20 && it.address !in mutedAddresses &&
                     (!riskTuning.excludeTrustedFromAssessment || deviceDisposition(it.address) != DeviceDisposition.TRUSTED)
             }
             val totalCount = allSummaries.size
@@ -694,9 +728,13 @@ class DashboardViewModel(
                 allSummaries.filter { it.type == "BLUETOOTH" && it.timesSeen >= 5 }.take(1).forEach { device ->
                     add(AssessmentEvidence("Repeated observation", "${device.name} has been observed ${device.timesSeen} times."))
                 }
-                allSummaries.filter { deviceDisposition(it.address) == DeviceDisposition.WATCHLIST }.take(2).forEach { device ->
-                    add(AssessmentEvidence("Watchlist device", "${device.name} is on your local watchlist."))
-                }
+                allSummaries
+                    .filter { deviceDisposition(it.address) == DeviceDisposition.WATCHLIST && it.address !in mutedAddresses }
+                    .take(2)
+                    .forEach { device ->
+                        add(AssessmentEvidence("Watchlist device", "${device.name} is on your local watchlist."))
+                    }
+                addAll(ruleEvidence)
                 if (isEmpty()) add(AssessmentEvidence("Scan coverage", "$totalCount device(s) were available for local analysis."))
             }
 
@@ -804,6 +842,63 @@ class DashboardViewModel(
         lastAlertTimestamp = now
         radarPreferences.edit().putLong("last_local_alert_timestamp", now).apply()
         return "Local alert sent for this active scan."
+    }
+
+    /**
+     * Analyst summaries do not carry BLE service UUIDs, so UUID rules can only
+     * fire from the scan path; name, SSID and address rules work everywhere.
+     */
+    private fun DeviceSummary.watchTarget(): WatchTarget = WatchTarget(
+        ssid = name.takeIf { type == "WIFI" },
+        address = address,
+        bleName = name.takeIf { type == "BLUETOOTH" },
+    )
+
+    /**
+     * Fires rule notifications once per live scan. Mute is authoritative per
+     * observation, and at most three alerts are sent so a broad rule cannot
+     * flood the notification shade.
+     */
+    private fun dispatchWatchRuleAlerts() {
+        if (watchRules.isEmpty()) return
+        if (!inDeviceAlertsEnabled) {
+            lastRuleAlertStatus = "No rule alert sent: in-device alerts are disabled."
+            return
+        }
+        val now = System.currentTimeMillis()
+        val remaining = RULE_ALERT_COOLDOWN_MS - (now - lastRuleAlertTimestamp)
+        if (remaining > 0L) {
+            lastRuleAlertStatus = "Rule alert cooldown: ${(remaining / 1_000L).coerceAtLeast(1L)}s remaining."
+            return
+        }
+
+        val matches = allRadarDevices
+            .mapNotNull { device ->
+                val rule = WatchRuleMatcher.notifyingRules(watchRules, device.toWatchTarget())
+                    .firstOrNull() ?: return@mapNotNull null
+                rule to device
+            }
+            .distinctBy { (rule, device) -> rule.id to device.address }
+            .take(MAX_RULE_ALERTS_PER_SCAN)
+        if (matches.isEmpty()) return
+
+        var sent = 0
+        matches.forEach { (rule, device) ->
+            val delivered = localAlertNotifier.notifyRuleMatch(
+                ruleLabel = rule.label,
+                deviceName = device.name,
+                detail = "${rule.describe()} · ${device.address}",
+            )
+            if (delivered) sent += 1
+        }
+
+        if (sent == 0) {
+            lastRuleAlertStatus = "Rule matched, but Android notification permission is not granted."
+            return
+        }
+        lastRuleAlertTimestamp = now
+        radarPreferences.edit().putLong("last_rule_alert_timestamp", now).apply()
+        lastRuleAlertStatus = "$sent watch-rule alert(s) sent for this scan."
     }
 
     fun refreshDailyBrief() {
@@ -1137,6 +1232,63 @@ class DashboardViewModel(
         }
     }
 
+    /**
+     * Validates and saves a rule. Returns a user-facing error, or null when the
+     * rule was stored.
+     */
+    fun addWatchRule(
+        label: String,
+        field: WatchField,
+        pattern: String,
+        actions: Set<WatchAction>,
+    ): String? {
+        val cleanLabel = label.trim()
+        val cleanPattern = pattern.trim()
+        if (cleanLabel.isEmpty()) return "Give the rule a name."
+        if (cleanPattern.isEmpty()) return "Enter a value for the rule to match."
+        if (actions.isEmpty()) return "Choose at least one action."
+        if (field == WatchField.BSSID_PREFIX && WatchRuleMatcher.normalizeHex(cleanPattern).isEmpty()) {
+            return "Enter a hex prefix such as A4:CF:12."
+        }
+        if (field == WatchField.SERVICE_UUID && WatchRuleMatcher.normalizeUuid(cleanPattern).isEmpty()) {
+            return "Enter a 16-bit or full 128-bit UUID."
+        }
+        if (watchRules.size >= WatchRuleStore.MAX_RULES) {
+            return "Rule limit reached (${WatchRuleStore.MAX_RULES}). Delete one first."
+        }
+        val added = watchRuleStore.add(
+            WatchRule(
+                id = UUID.randomUUID().toString(),
+                label = cleanLabel,
+                field = field,
+                pattern = cleanPattern,
+                actions = actions,
+            ),
+        )
+        watchRules = watchRuleStore.load()
+        return if (added) null else "Rule limit reached."
+    }
+
+    fun deleteWatchRule(id: String) {
+        watchRuleStore.delete(id)
+        watchRules = watchRuleStore.load()
+    }
+
+    fun setWatchRuleEnabled(id: String, enabled: Boolean) {
+        watchRuleStore.setEnabled(id, enabled)
+        watchRules = watchRuleStore.load()
+    }
+
+    fun watchRulesFor(device: NetworkDevice): List<WatchRule> =
+        WatchRuleMatcher.matchingRules(watchRules, device.toWatchTarget())
+
+    /** Label of the first matching rule, for list highlights. */
+    fun watchMatchLabel(device: NetworkDevice): String? =
+        WatchRuleMatcher.firstMatchLabel(watchRules, device.toWatchTarget())
+
+    fun isWatchMuted(device: NetworkDevice): Boolean =
+        WatchRuleMatcher.isMuted(watchRules, device.toWatchTarget())
+
     fun clearStoredHistory() {
         viewModelScope.launch(Dispatchers.IO + exceptionHandler) {
             bluetoothDao.deleteAllDevices()
@@ -1221,7 +1373,7 @@ class DashboardViewModel(
         lastScanTime = sdf.format(Date(now))
         
         bluetoothScanner.startDiscovery(
-            onDeviceFound = { device, rssi ->
+            onDeviceFound = { device, rssi, serviceUuids ->
                 val name = getDisplayName(device)
 
                 // FIX: Run background operations entirely on Dispatchers.IO
@@ -1267,7 +1419,8 @@ class DashboardViewModel(
                                 riskScore = risk,
                                 rssi = rssi,
                                 timesSeen = 1,
-                                signalHistory = trimmedHistory
+                                signalHistory = trimmedHistory,
+                                serviceUuids = serviceUuids
                             )
                             bluetoothDao.insert(newEntity)
                             newEntity
@@ -1285,7 +1438,8 @@ class DashboardViewModel(
                                 riskScore = risk,
                                 rssi = rssi,
                                 timesSeen = timesSeen,
-                                signalHistory = trimmedHistory
+                                signalHistory = trimmedHistory,
+                                serviceUuids = if (serviceUuids.isEmpty()) existing.serviceUuids else serviceUuids
                             )
 
                             bluetoothDao.updateDevice(updatedEntity)
@@ -1425,6 +1579,7 @@ class DashboardViewModel(
                 scanStatusMessage = "Scan complete. ${networks.size} Wi-Fi and ${bluetoothDevices.size} Bluetooth device(s) available."
             }
             saveScanSession()
+            if (lastScanWasLive) dispatchWatchRuleAlerts()
             if (autoAnalystEnabled && shouldTriggerAiAnalysis()) {
                 analyzeThreat(fromLiveScan = true)
             }

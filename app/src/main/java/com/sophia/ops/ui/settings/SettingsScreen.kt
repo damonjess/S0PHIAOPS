@@ -194,6 +194,8 @@ fun SettingsScreen(
                 )
             }
 
+            WatchRulesSection(vm = vm)
+
             SettingsSection(
                 title = "Risk tuning",
                 description = "Tune how local observations are prioritized. These controls do not alter raw scan data or act on any device.",
@@ -320,7 +322,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsSection(
+internal fun SettingsSection(
     title: String,
     description: String,
     content: @Composable () -> Unit,

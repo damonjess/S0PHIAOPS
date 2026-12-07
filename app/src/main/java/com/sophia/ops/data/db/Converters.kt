@@ -7,6 +7,27 @@ import org.json.JSONObject
 
 class Converters {
     @TypeConverter
+    fun fromStringList(value: List<String>): String {
+        val array = JSONArray()
+        value.forEach { array.put(it) }
+        return array.toString()
+    }
+
+    @TypeConverter
+    fun toStringList(value: String): List<String> {
+        val list = mutableListOf<String>()
+        try {
+            val array = JSONArray(value)
+            for (i in 0 until array.length()) {
+                array.optString(i).takeIf { it.isNotBlank() }?.let(list::add)
+            }
+        } catch (_: Exception) {
+            // A corrupt value must not prevent the observation from loading.
+        }
+        return list
+    }
+
+    @TypeConverter
     fun fromSignalPointList(value: List<SignalPoint>): String {
         val array = JSONArray()
         value.forEach {

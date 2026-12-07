@@ -71,7 +71,8 @@ fun DevicesScreen(
             if (dashboardVm.isScanning) dashboardVm.stopCurrentScan() else dashboardVm.scan()
         },
         onClearDevicesClick = { vm.clearDevices() },
-        onDeviceClick = onDeviceClick
+        onDeviceClick = onDeviceClick,
+        ruleLabelFor = dashboardVm::watchMatchLabel,
     )
 }
 
@@ -81,7 +82,8 @@ fun DevicesContent(
     isScanning: Boolean,
     onScanClick: () -> Unit,
     onClearDevicesClick: () -> Unit,
-    onDeviceClick: (NetworkDevice) -> Unit
+    onDeviceClick: (NetworkDevice) -> Unit,
+    ruleLabelFor: (NetworkDevice) -> String? = { null },
 ) {
     var showClearDialog by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
@@ -254,6 +256,7 @@ fun DevicesContent(
                         DeviceItem(
                             device = device,
                             onClick = { onDeviceClick(device) },
+                            ruleLabel = ruleLabelFor(device),
                         )
                     }
                 }
@@ -294,7 +297,8 @@ fun DevicesContent(
 @Composable
 fun DeviceItem(
     device: NetworkDevice,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    ruleLabel: String? = null,
 ) {
     val signalPercent = (2 * (device.signal + 100)).coerceIn(0, 100)
     val signalColor = when {
@@ -318,6 +322,7 @@ fun DeviceItem(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
+        borderColor = if (ruleLabel != null) SophiaThemeColors.statusYellow else MaterialTheme.colorScheme.outlineVariant,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             DeviceIcon(device.name, device.type)
@@ -355,6 +360,11 @@ fun DeviceItem(
                 text = device.status,
                 color = MaterialTheme.colorScheme.secondary,
             )
+        }
+
+        if (ruleLabel != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            StatusChip(text = "Watch rule · $ruleLabel", color = SophiaThemeColors.statusYellow)
         }
 
         Spacer(modifier = Modifier.height(10.dp))

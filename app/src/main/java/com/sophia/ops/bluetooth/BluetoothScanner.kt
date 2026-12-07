@@ -43,7 +43,7 @@ class BluetoothScanner(
      */
     @SuppressLint("MissingPermission")
     fun startDiscovery(
-        onDeviceFound: (BluetoothDevice, Int) -> Unit,
+        onDeviceFound: (BluetoothDevice, Int, List<String>) -> Unit,
         onDiscoveryFinished: () -> Unit = {},
         onFailure: (String) -> Unit = {},
     ) {
@@ -95,7 +95,10 @@ class BluetoothScanner(
         leCallback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 try {
-                    onDeviceFound(result.device, result.rssi)
+                    val serviceUuids = result.scanRecord?.serviceUuids
+                        ?.map { it.uuid.toString() }
+                        .orEmpty()
+                    onDeviceFound(result.device, result.rssi, serviceUuids)
                 } catch (error: SecurityException) {
                     Log.w(tag, "Unable to read a Bluetooth LE result", error)
                 }
@@ -121,7 +124,8 @@ class BluetoothScanner(
                         }
                         val rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE).toInt()
                         if (device != null && rssi != Short.MIN_VALUE.toInt()) {
-                            onDeviceFound(device, rssi)
+                            // Classic discovery exposes no advertisement payload.
+                            onDeviceFound(device, rssi, emptyList())
                         }
                     }
                     BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {

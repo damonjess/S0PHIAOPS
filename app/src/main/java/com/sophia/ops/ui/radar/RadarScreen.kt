@@ -71,6 +71,8 @@ import com.sophia.ops.data.entities.BluetoothDeviceEntity
 import com.sophia.ops.model.NetworkDevice
 import com.sophia.ops.data.OuiLookup
 import com.sophia.ops.data.DeviceDisposition
+import com.sophia.ops.rules.WatchRuleMatcher
+import com.sophia.ops.rules.WatchTarget
 import com.sophia.ops.ai.AiAssessment
 import com.sophia.ops.ai.AssessmentSeverity
 import com.sophia.ops.ai.ChatTurn
@@ -440,6 +442,14 @@ fun RadarScreen(
                         },
                         modifier = Modifier.padding(top = 6.dp),
                     )
+                    vm.watchMatchLabel(device)?.let { label ->
+                        Text(
+                            text = "Watch rule: $label",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SophiaThemeColors.statusYellow,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -682,6 +692,20 @@ private fun SignalHistoryPanel(vm: DashboardViewModel) {
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            val watchLabel = WatchRuleMatcher.firstMatchLabel(
+                                vm.watchRules,
+                                WatchTarget(
+                                    address = device.address,
+                                    bleName = device.nickname ?: device.name,
+                                ),
+                            )
+                            if (watchLabel != null) {
+                                Text(
+                                    text = "Watch rule · $watchLabel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SophiaThemeColors.statusYellow,
+                                )
+                            }
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(

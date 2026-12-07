@@ -20,7 +20,9 @@ data class BluetoothDeviceEntity(
     val nickname: String? = null,
     val notes: String? = null,
     val ignored: Boolean = false,
-    val signalHistory: List<SignalPoint> = emptyList()
+    val signalHistory: List<SignalPoint> = emptyList(),
+    /** Service UUIDs advertised in the most recent scan record. */
+    val serviceUuids: List<String> = emptyList(),
 )
 
 data class SignalPoint(

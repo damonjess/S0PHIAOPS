@@ -33,6 +33,43 @@ class LocalAlertNotifier(private val context: Context) {
         return true
     }
 
+    /**
+     * Fires for a matching watch rule. Uses its own channel so the operator can
+     * silence rule alerts in Android settings without losing scan notifications.
+     */
+    fun notifyRuleMatch(ruleLabel: String, deviceName: String, detail: String): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        createRuleChannel()
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val notification = NotificationCompat.Builder(context, RULE_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("S0PHIA OPS · Watch rule match")
+            .setContentText("$deviceName matched \"$ruleLabel\"".take(160))
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$deviceName matched \"$ruleLabel\"\n$detail"))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .build()
+        manager.notify((ruleLabel + deviceName).hashCode(), notification)
+        return true
+    }
+
+    private fun createRuleChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val channel = NotificationChannel(
+            RULE_CHANNEL_ID,
+            "S0PHIA watch rules",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Alerts for operator-defined SSID, BSSID, Bluetooth name and UUID rules."
+        }
+        context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+    }
+
     private fun createChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val channel = NotificationChannel(
@@ -48,5 +85,6 @@ class LocalAlertNotifier(private val context: Context) {
 
     private companion object {
         const val CHANNEL_ID = "sophia_local_alerts"
+        const val RULE_CHANNEL_ID = "sophia_watch_rules"
     }
 }
